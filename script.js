@@ -1,12 +1,20 @@
 (() => {
   "use strict";
 
-  const API_BASE = "https://mansik-santulan-score.onrender.com";
+  const API_BASE = "http://127.0.0.1:8000";
 
   const form = document.getElementById("predict-form");
   const submitBtn = document.getElementById("submit-btn");
+  const clearBtn = document.getElementById("clear-btn");
   const resetBtn = document.getElementById("reset-btn");
   const errorRetryBtn = document.getElementById("error-retry-btn");
+
+  const apiStatusEl = document.getElementById("api-status");
+  const apiStatusTextEl = document.getElementById("api-status-text");
+
+  const progressCountEl = document.getElementById("progress-count");
+  const progressFillEl = document.getElementById("progress-fill");
+  const progressTrackEl = document.getElementById("progress-track");
 
   const stateIdle = document.getElementById("state-idle");
   const stateLoading = document.getElementById("state-loading");
@@ -15,36 +23,103 @@
 
   const scoreNumberEl = document.getElementById("score-number");
   const scoreBandEl = document.getElementById("score-band");
+  const scoreBandPillEl = document.getElementById("score-band-pill");
   const scoreContextEl = document.getElementById("score-context");
   const gaugeFill = document.getElementById("gauge-fill");
+  const gaugeMarker = document.getElementById("gauge-marker");
+  const gaugeMarkerHalo = document.getElementById("gauge-marker-halo");
+  const snapSleepEl = document.getElementById("snap-sleep");
+  const snapScreenEl = document.getElementById("snap-screen");
+  const snapStressEl = document.getElementById("snap-stress");
   const errorLabelEl = document.getElementById("error-label");
   const errorCopyEl = document.getElementById("error-copy");
 
-  const GAUGE_ARC_LENGTH = 314; // approx pi * r(100)
+  const GAUGE_CX = 120;
+  const GAUGE_CY = 140;
+  const GAUGE_R = 96;
+  const GAUGE_ARC_LENGTH = Math.PI * GAUGE_R; // ~301.59
+
+  const REQUIRED_FIELDS = [
+    "age",
+    "gender",
+    "country",
+    "academic_level",
+    "most_used_platform",
+    "purpose_of_use",
+    "avg_daily_usage_hours",
+    "daily_unlocks",
+    "study_hours",
+    "physical_activity_hours",
+    "sleep_hours_per_night",
+    "stress_level",
+  ];
 
   // ---------------------------------------------------------
-  // Draw tick marks on both gauges (0..10, every 2 units)
+  // Live API health indicator
+  // ---------------------------------------------------------
+  async function checkApiStatus() {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(`${API_BASE}/`, { signal: controller.signal });
+      clearTimeout(timeout);
+      if (res.ok) {
+        apiStatusEl.classList.add("online");
+        apiStatusEl.classList.remove("offline");
+        apiStatusTextEl.textContent = "Model online";
+        return;
+      }
+    } catch (_) {
+      // fall through to offline state
+    }
+    apiStatusEl.classList.add("offline");
+    apiStatusEl.classList.remove("online");
+    apiStatusTextEl.textContent = "API offline";
+  }
+  checkApiStatus();
+
+  // ---------------------------------------------------------
+  // Draw tick marks on both gauges (0..10, every 1 unit)
   // ---------------------------------------------------------
   function drawTicks() {
     document.querySelectorAll(".gauge-ticks").forEach((g) => {
       g.innerHTML = "";
-      const cx = 120, cy = 140, rOuter = 100, rInner = 90;
-      for (let i = 0; i <= 10; i += 2) {
-        const angle = Math.PI - (i / 10) * Math.PI; // 180deg -> 0deg
-        const x1 = cx + rOuter * Math.cos(angle);
-        const y1 = cy - rOuter * Math.sin(angle);
-        const x2 = cx + rInner * Math.cos(angle);
-        const y2 = cy - rInner * Math.sin(angle);
+      for (let i = 0; i <= 10; i += 1) {
+        const isMajor = i % 2 === 0;
+        const rOuter = GAUGE_R;
+        const rInner = isMajor ? GAUGE_R - 11 : GAUGE_R - 6;
+        const angle = Math.PI - (i / 10) * Math.PI;
+        const x1 = GAUGE_CX + rOuter * Math.cos(angle);
+        const y1 = GAUGE_CY - rOuter * Math.sin(angle);
+        const x2 = GAUGE_CX + rInner * Math.cos(angle);
+        const y2 = GAUGE_CY - rInner * Math.sin(angle);
         const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
         line.setAttribute("x1", x1.toFixed(1));
         line.setAttribute("y1", y1.toFixed(1));
         line.setAttribute("x2", x2.toFixed(1));
         line.setAttribute("y2", y2.toFixed(1));
+        if (!isMajor) line.setAttribute("stroke-opacity", "0.45");
         g.appendChild(line);
       }
     });
   }
   drawTicks();
+
+  // ---------------------------------------------------------
+  // Profile completion progress meter
+  // ---------------------------------------------------------
+  function updateProgress() {
+    let filled = 0;
+    REQUIRED_FIELDS.forEach((key) => {
+      const el = document.getElementById(key);
+      if (el && String(el.value).trim() !== "") filled += 1;
+    });
+    const pct = (filled / REQUIRED_FIELDS.length) * 100;
+    progressCountEl.textContent = `${filled} / ${REQUIRED_FIELDS.length}`;
+    progressFillEl.style.width = `${pct}%`;
+    progressTrackEl.setAttribute("aria-valuenow", String(filled));
+  }
+  updateProgress();
 
   // ---------------------------------------------------------
   // Segmented control (stress_level) wiring
@@ -53,10 +128,15 @@
   const stressHiddenInput = document.getElementById("stress_level");
   segGroup.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      segGroup.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      segGroup.querySelectorAll(".seg-btn").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-pressed", "false");
+      });
       btn.classList.add("active");
+      btn.setAttribute("aria-pressed", "true");
       stressHiddenInput.value = btn.dataset.value;
       clearFieldError(stressHiddenInput);
+      updateProgress();
     });
   });
 
@@ -165,39 +245,77 @@
     if (score < 4) {
       return {
         label: "Signal: strained",
+        className: "band-strained",
         context: "Your responses suggest elevated strain right now. Small shifts in sleep or screen time can go a long way.",
       };
     }
     if (score < 7) {
       return {
         label: "Signal: balanced",
-        context: "Your rhythm looks fairly steady, with some room to recover and reset.",
+        className: "band-balanced",
+        context: "Your rhythm looks fairly steady, with some room to recover, unplug, and reset.",
       };
     }
     return {
       label: "Signal: strong",
+      className: "band-strong",
       context: "Your habits point to a well-supported, resilient baseline. Keep it up.",
     };
   }
 
-  function renderResult(score) {
-    const clamped = Math.max(0, Math.min(10, score));
-    const { label, context } = bandFor(clamped);
+  function animateValue(targetScore, duration = 950) {
+    const start = performance.now();
+    const clamped = Math.max(0, Math.min(10, targetScore));
 
-    scoreNumberEl.textContent = score.toFixed(2);
+    function frame(now) {
+      const progress = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const current = targetScore * eased;
+      const clampedCurrent = clamped * eased;
+      scoreNumberEl.textContent = current.toFixed(2);
+
+      const offset = GAUGE_ARC_LENGTH * (1 - clampedCurrent / 10);
+      gaugeFill.style.strokeDashoffset = offset.toFixed(1);
+
+      const angle = Math.PI - (clampedCurrent / 10) * Math.PI;
+      const mx = GAUGE_CX + GAUGE_R * Math.cos(angle);
+      const my = GAUGE_CY - GAUGE_R * Math.sin(angle);
+      gaugeMarker.setAttribute("cx", mx.toFixed(1));
+      gaugeMarker.setAttribute("cy", my.toFixed(1));
+      gaugeMarkerHalo.setAttribute("cx", mx.toFixed(1));
+      gaugeMarkerHalo.setAttribute("cy", my.toFixed(1));
+
+      if (progress < 1) {
+        requestAnimationFrame(frame);
+      } else {
+        scoreNumberEl.textContent = targetScore.toFixed(2);
+      }
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  function renderResult(score, payload) {
+    const clamped = Math.max(0, Math.min(10, score));
+    const { label, className, context } = bandFor(clamped);
+
     scoreBandEl.textContent = label;
+    scoreBandPillEl.className = `score-band-pill ${className}`;
     scoreContextEl.textContent = context;
 
-    // reset then animate the arc fill on next frame
+    snapSleepEl.textContent = `${payload.sleep_hours_per_night} hrs`;
+    snapScreenEl.textContent = `${payload.avg_daily_usage_hours} hrs`;
+    snapStressEl.textContent = payload.stress_level;
+
+    // Reset then animate arc fill, marker dot, and numeric readout in lockstep
     gaugeFill.style.transition = "none";
-    gaugeFill.style.strokeDashoffset = String(GAUGE_ARC_LENGTH);
-    requestAnimationFrame(() => {
-      gaugeFill.style.transition = "";
-      const offset = GAUGE_ARC_LENGTH * (1 - clamped / 10);
-      gaugeFill.style.strokeDashoffset = String(offset);
-    });
+    gaugeFill.style.strokeDasharray = String(GAUGE_ARC_LENGTH.toFixed(1));
+    gaugeFill.style.strokeDashoffset = String(GAUGE_ARC_LENGTH.toFixed(1));
+    gaugeMarker.style.opacity = "1";
+    gaugeMarkerHalo.style.opacity = "1";
 
     showState("result");
+    animateValue(score);
   }
 
   function renderError(label, copy) {
@@ -277,21 +395,41 @@
         return;
       }
 
-      renderResult(data.predicted_mental_health_score);
+      checkApiStatus();
+      renderResult(data.predicted_mental_health_score, payload);
     } catch (err) {
+      checkApiStatus();
       renderError(
         "Can't reach the server",
-        `Couldn't connect to ${API_BASE}. Make sure the backend is running (uvicorn main:app --port 2200 --reload) and reachable from this page.`
+        `Couldn't connect to ${API_BASE}. Make sure FastAPI is running (uvicorn main:app --reload) and reachable from this page.`
       );
     } finally {
       setSubmitting(false);
     }
   });
 
-  // live-clear errors as the user edits
+  // Live-clear errors and update completion progress as the user edits
   form.querySelectorAll("input, select").forEach((el) => {
-    el.addEventListener("input", () => clearFieldError(el));
-    el.addEventListener("change", () => clearFieldError(el));
+    el.addEventListener("input", () => {
+      clearFieldError(el);
+      updateProgress();
+    });
+    el.addEventListener("change", () => {
+      clearFieldError(el);
+      updateProgress();
+    });
+  });
+
+  clearBtn.addEventListener("click", () => {
+    form.reset();
+    stressHiddenInput.value = "";
+    segGroup.querySelectorAll(".seg-btn").forEach((b) => {
+      b.classList.remove("active");
+      b.setAttribute("aria-pressed", "false");
+    });
+    clearAllErrors();
+    updateProgress();
+    showState("idle");
   });
 
   resetBtn.addEventListener("click", () => {
